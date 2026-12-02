@@ -1,96 +1,97 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # bind_exec("SUPER + V", "$HOME/.config/hypr/scripts/clipboard.sh")
 # bind_exec("ALT + V",   "$HOME/.config/hypr/scripts/clipboard.sh images")
 #
 # exec("$HOME/.config/hypr/scripts/clipboard.sh daemon")
 HISTORY_LIMIT="${CLIPBOARD_HISTORY_LIMIT:-80}"
-PINNED_FILE="$HOME/.cache/scripts/clipboard/pinned"
+IMAGE_LIMIT="${CLIPBOARD_IMAGE_LIMIT:-50}"
+CACHE_DIR="$HOME/.cache/scripts/clipboard"
+PINNED_FILE="$CACHE_DIR/pinned"
+LAST_IMAGE_FILE="$CACHE_DIR/last_image"
 RESUME_IMAGE="${CLIPBOARD_RESUME_IMAGE:-true}"
+SEP=$'\x1f'
+
+clip_notify() {
+    if command -v notify-send >/dev/null; then
+        notify-send -e -t 2000 "󰅍  Clipboard" "$1"
+    else
+        hyprctl notify -1 2000 0 "󰅍  $1" >/dev/null
+    fi
+}
+
+text_history() {
+    cliphist list 2>/dev/null | awk -F'\t' -v limit="$HISTORY_LIMIT" -v sep="$SEP" '
+        $2 ~ /^<meta/ || index($2, "[[ binary data") { next }
+        { printf "%s   %s%s", $1, substr($2, 1, 100), sep; if (++n >= limit) exit }
+    '
+}
 
 run_clipboard_manager() {
     pkill -x rofi 2>/dev/null
 
-    rofi_menu() {
-        rofi -dmenu -i \
-            -sep $'\x1f' \
-            -theme-str 'listview { columns: 1; lines: 12; fixed-height: true; dynamic: false; }' \
-            -p "$1"
-    }
-
-    local formatted_list=""
-    local count=0
-
-    while IFS=$'\t' read -r id content; do
-        [[ -z "$id" ]] && continue
-        [[ "$content" =~ "[[ binary data" ]] && continue
-        local clean_content="${content:0:100}"
-        clean_content="${clean_content//$'\n'/ }"
-        formatted_list+="$id   $clean_content"$'\x1f'
-        ((count++))
-    done <<< "$(cliphist list 2>/dev/null | grep -av $'\t<meta' | head -n "$HISTORY_LIMIT")"
-
-    if [[ $count -eq 0 ]]; then
-        notify-send -e -t 2000 "󰅍  Clipboard" "History is empty"
-        exit 0
+    local history
+    history=$(text_history)
+    if [[ -z "$history" ]]; then
+        clip_notify "History is empty"
+        return
     fi
 
+    local count
+    count=$(printf '%s' "$history" | awk -v RS="$SEP" 'END { print NR }')
     local wipe_option="Clear History ($count)"
 
-    local pinned_items=""
-    mkdir -p "$(dirname "$PINNED_FILE")"
-    if [[ -f "$PINNED_FILE" ]]; then
-        while IFS= read -r pinned_line; do
-            [[ -z "$pinned_line" ]] && continue
-            pinned_items+="📌   $pinned_line"$'\x1f'
-        done < "$PINNED_FILE"
-    fi
-
-    local content
-    content="$wipe_option"$'\x1f'"$pinned_items$formatted_list"
+    local pinned=""
+    mkdir -p "$CACHE_DIR"
+    [[ -s "$PINNED_FILE" ]] && pinned=$(awk -v sep="$SEP" 'NF { printf "📌   %s%s", $0, sep }' "$PINNED_FILE")
 
     local selected
-    selected=$(printf '%s' "$content" | rofi_menu "󰅍 Clipboard")
+    selected=$(printf '%s' "$wipe_option$SEP$pinned$history" | rofi -dmenu -i -no-show-icons -sep "$SEP" \
+        -theme-str 'listview { columns: 1; lines: 12; fixed-height: true; dynamic: false; }' \
+        -p "󰅍 Clipboard")
+    [[ -z "$selected" ]] && return
 
-    [[ -z "$selected" ]] && exit 0
-
-    if [[ "$selected" == "$wipe_option"* ]]; then
-        rm -f "$HOME/.cache/cliphist/db"
-        notify-send -e -t 2000 "󰅍  Clipboard" "History cleared"
-    elif [[ "$selected" =~ ^pin[[:space:]]+ ]]; then
-        local pinned_text
-        pinned_text=$(echo "$selected" | sed -E 's/^pin[[:space:]]+//')
-        printf '%s\n' "$pinned_text" >> "$PINNED_FILE"
-        printf '%s' "$pinned_text" | wl-copy
-        notify-send -e -t 2000 "󰅍  Clipboard" "Pinned"
-    elif [[ "$selected" == "📌 "* ]]; then
-        local pinned_text
-        pinned_text=$(echo "$selected" | sed -E 's/^📌[[:space:]]+//')
-        [[ -n "$pinned_text" ]] && printf '%s' "$pinned_text" | wl-copy
-    elif [[ "$selected" =~ ^unpin[[:space:]]+ ]]; then
-        local unpin_text
-        unpin_text=$(echo "$selected" | sed -E 's/^unpin[[:space:]]+//')
-        if [[ -f "$PINNED_FILE" ]]; then
-            grep -vFx "$unpin_text" "$PINNED_FILE" > "${PINNED_FILE}.tmp" 2>/dev/null
-            mv "${PINNED_FILE}.tmp" "$PINNED_FILE"
-        fi
-        notify-send -e -t 2000 "󰅍  Clipboard" "Unpinned"
-    elif [[ "$selected" =~ ^(delet|delete)[[:space:]] ]]; then
-        local pattern
-        pattern=$(echo "$selected" | sed -E 's/^(delet|delete)[[:space:]]+//')
-        cliphist list 2>/dev/null | grep -av $'\t<meta' | grep -iF -- "$pattern" | cliphist delete
-    elif [[ "$selected" == "del images" ]]; then
-        local img_count
-        img_count=$(cliphist list 2>/dev/null | grep -c "binary data")
-        cliphist list 2>/dev/null | grep "binary data" | cliphist delete
-        notify-send -e -t 2000 "󰅍  Clipboard" "$img_count images deleted"
-    else
-        local id
-        id=$(echo "$selected" | grep -oE '^[0-9]+')
-        if [[ -n "$id" ]]; then
-            cliphist decode "$id" | wl-copy
-            notify-send -e -t 2000 "󰅍  Clipboard" "Copied"
-        fi
-    fi
+    local text
+    case "$selected" in
+        "$wipe_option"*)
+            cliphist wipe
+            clip_notify "History cleared"
+            ;;
+        "📌 "*)
+            text=$(sed -E 's/^📌[[:space:]]+//' <<< "$selected")
+            [[ -n "$text" ]] && printf '%s' "$text" | wl-copy
+            ;;
+        pin[[:space:]]*)
+            text=$(sed -E 's/^pin[[:space:]]+//' <<< "$selected")
+            printf '%s\n' "$text" >> "$PINNED_FILE"
+            printf '%s' "$text" | wl-copy
+            clip_notify "Pinned"
+            ;;
+        unpin[[:space:]]*)
+            text=$(sed -E 's/^unpin[[:space:]]+//' <<< "$selected")
+            if [[ -f "$PINNED_FILE" ]]; then
+                grep -vFx -- "$text" "$PINNED_FILE" > "$PINNED_FILE.tmp"
+                mv "$PINNED_FILE.tmp" "$PINNED_FILE"
+            fi
+            clip_notify "Unpinned"
+            ;;
+        delet[[:space:]]*|delete[[:space:]]*)
+            text=$(sed -E 's/^delete?[[:space:]]+//' <<< "$selected")
+            cliphist list 2>/dev/null | grep -av $'\t<meta' | grep -iF -- "$text" | cliphist delete
+            ;;
+        "del images")
+            local images
+            images=$(cliphist list 2>/dev/null | grep -F "[[ binary data")
+            [[ -n "$images" ]] && cliphist delete <<< "$images"
+            clip_notify "$(grep -c . <<< "$images") images deleted"
+            ;;
+        *)
+            local id=${selected%%[^0-9]*}
+            if [[ -n "$id" ]]; then
+                cliphist decode "$id" | wl-copy
+                clip_notify "Copied"
+            fi
+            ;;
+    esac
 }
 
 run_clipboard_daemon() {
@@ -111,72 +112,51 @@ run_clipboard_daemon() {
 }
 
 run_clipboard_images() {
-    local image_ids=()
-    while IFS=$'\t' read -r id content; do
-        [[ -z "$id" ]] && continue
-        [[ "$content" =~ "[[ binary data" ]] || continue
-        image_ids+=("$id")
-    done <<< "$(cliphist list 2>/dev/null | grep -av $'\t<meta' | head -n 50)"
-
-    if [[ ${#image_ids[@]} -eq 0 ]]; then
-        notify-send -e -t 2000 "󰅍  Clipboard" "No images in history"
-        exit 0
-    fi
-
-    local tmp_dir
-    tmp_dir="$HOME/.cache/scripts/clipboard/images"
+    local tmp_dir="$CACHE_DIR/images"
     rm -rf "$tmp_dir"
     mkdir -p "$tmp_dir"
 
-    local id_map
-    id_map=$(mktemp)
+    local -A id_of=()
+    local files=() start_path="" last_id id ext path
+    last_id=$(cat "$LAST_IMAGE_FILE" 2>/dev/null)
 
-    local last_id
-    last_id=$(cat "$HOME/.cache/scripts/clipboard/last_image" 2>/dev/null)
-    local start_path=""
+    while read -r id ext; do
+        path="$tmp_dir/$id.$ext"
+        cliphist decode "$id" > "$path" &
+        files+=("$path")
+        id_of[$path]=$id
+        [[ "$id" == "$last_id" ]] && start_path=$path
+    done < <(cliphist list 2>/dev/null | awk -F'\t' -v limit="$IMAGE_LIMIT" '
+        index($2, "[[ binary data") { split($2, f, " "); print $1, f[6]; if (++n >= limit) exit }
+    ')
+    wait
 
-    local i=0
-    for img_id in "${image_ids[@]}"; do
-        local f="$tmp_dir/${img_id}"
-        cliphist decode "$img_id" > "$f"
-        local mime
-        mime=$(file --mime-type -b "$f" 2>/dev/null)
-        case "$mime" in
-            image/jpeg) mv "$f" "${f}.jpg" && f="${f}.jpg" ;;
-            image/png)  mv "$f" "${f}.png"  && f="${f}.png" ;;
-            image/gif)  mv "$f" "${f}.gif"  && f="${f}.gif" ;;
-            image/webp) mv "$f" "${f}.webp" && f="${f}.webp" ;;
-        esac
-        printf '%s\t%s\n' "$f" "$img_id" >> "$id_map"
-        [[ "$img_id" == "$last_id" ]] && start_path="$f"
-        ((i++))
-    done
-
-    local files
-    files=$(find "$tmp_dir" -type f | sort -V | tr '\n' ' ')
-    if [[ -n "$files" ]]; then
-        if [[ "$RESUME_IMAGE" == "true" && -n "$start_path" && -f "$start_path" ]]; then
-            swayimg "$start_path" $(echo "$files" | tr ' ' '\n' | grep -vF "$start_path" | tr '\n' ' ')
-        else
-            swayimg $files
-        fi
-        while IFS=$'\t' read -r fpath fid; do
-            if [[ ! -f "$fpath" ]]; then
-                printf '%s\t%s\n' "$fid" "$(cliphist list 2>/dev/null | grep "^$fid" | cut -f2- | head -c 40)" | cliphist delete 2>/dev/null
-            fi
-        done < "$id_map"
+    if (( ${#files[@]} == 0 )); then
+        clip_notify "No images in history"
+        rm -rf "$tmp_dir"
+        return
     fi
-    rm -rf "$tmp_dir" "$id_map" 2>/dev/null
+
+    local ordered=("${files[@]}")
+    if [[ "$RESUME_IMAGE" == "true" && -n "$start_path" ]]; then
+        ordered=("$start_path")
+        for path in "${files[@]}"; do
+            [[ "$path" != "$start_path" ]] && ordered+=("$path")
+        done
+    fi
+    swayimg "${ordered[@]}"
+
+    local deleted=""
+    for path in "${files[@]}"; do
+        [[ -f "$path" ]] || deleted+="${id_of[$path]}"$'\t\n'
+    done
+    [[ -n "$deleted" ]] && printf '%s' "$deleted" | cliphist delete 2>/dev/null
+
+    rm -rf "$tmp_dir"
 }
 
 case "${1:-}" in
-    daemon)
-        run_clipboard_daemon
-        ;;
-    images)
-        run_clipboard_images
-        ;;
-    *)
-        run_clipboard_manager
-        ;;
+    daemon) run_clipboard_daemon ;;
+    images) run_clipboard_images ;;
+    *)      run_clipboard_manager ;;
 esac

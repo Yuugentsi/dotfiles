@@ -2,34 +2,33 @@
 local env_vars = {
     -- cursor
     XCURSOR_THEME                       = "Vanilla-DMZ",
-    XCURSOR_SIZE                        = "12",
-    HYPRCURSOR_SIZE                     = "1",
+    XCURSOR_SIZE                        = "24",
+    HYPRCURSOR_SIZE                     = "24",
 
     -- session
     XDG_CURRENT_DESKTOP                 = "Hyprland",
-    XDG_SESSION_TYPE                    = "wayland",
     XDG_SESSION_DESKTOP                 = "Hyprland",
+    XDG_SESSION_TYPE                    = "wayland",
 
     -- toolkit
     GDK_BACKEND                         = "wayland,x11,*",
     QT_QPA_PLATFORM                     = "wayland;xcb",
+    CLUTTER_BACKEND                     = "wayland",
+
+    -- qt
     QT_AUTO_SCREEN_SCALE_FACTOR         = "1",
     QT_QPA_PLATFORMTHEME                = "qt6ct",
     QT_WAYLAND_DISABLE_WINDOWDECORATION = "1",
 
-    -- browser
-    MOZ_ENABLE_WAYLAND                  = "1",
+    -- gtk
+    GTK_THEME                           = "adw-gtk3-dark",
 
-    --
+    -- apps
     SDL_VIDEODRIVER                     = "wayland,x11",
     ELECTRON_OZONE_PLATFORM_HINT        = "auto",
 
-    -- gtk
-    CLUTTER_BACKEND                     = "wayland",
-    GTK_THEME                           = "adw-gtk3-dark",
+    -- misc
     NO_AT_BRIDGE                        = "1",
-    __GL_VRR_ALLOWED                    = "1",
-    WLR_RENDERER_ALLOW_SOFTWARE         = "0",
 }
 
 for k, v in pairs(env_vars) do

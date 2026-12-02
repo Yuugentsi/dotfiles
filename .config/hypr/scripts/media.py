@@ -13,7 +13,6 @@ import tempfile
 import unicodedata
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -36,10 +35,25 @@ def rofi_dmenu(prompt: str, options: list[str]) -> str:
     except Exception:
         return ""
 
+def file_stem(path: str) -> str:
+    name = path[path.rfind("/") + 1:]
+    dot = name.rfind(".")
+    return name[:dot] if dot != -1 else name
+
 # ─────────── music ───────────
 MUSIC_DIR = os.path.expanduser("~/0/music")
 PLAYED_FILE = "/tmp/music_played.txt"
 LEGACY_SOCKET = "/tmp/mpv_music_socket"
+def mpv_socket():
+    try:
+        for line in open(os.path.expanduser("~/.config/mpv/mpv.conf")):
+            if line.startswith("input-ipc-server="):
+                return os.path.expanduser(line.split("=", 1)[1].strip())
+    except OSError:
+        pass
+    return ""
+
+FILE_PLAYER_SOCKET = mpv_socket()
 ENGINE_DIR = os.path.expanduser("~/.config/quickshell/scripts")
 MUSIC_EXTENSIONS = {".mp3", ".flac", ".ogg", ".wav", ".opus", ".m4a", ".aac"}
 OWN_PLAYERS = "mpv,playerctld,y_music"
@@ -62,13 +76,14 @@ def is_music_active() -> bool:
 
 def quit_legacy_player():
     import socket
-    try:
-        with socket.socket(socket.AF_UNIX) as connection:
-            connection.settimeout(1)
-            connection.connect(LEGACY_SOCKET)
-            connection.sendall(b'{"command": ["quit"]}\n')
-    except OSError:
-        pass
+    for player_socket in (LEGACY_SOCKET, FILE_PLAYER_SOCKET):
+        try:
+            with socket.socket(socket.AF_UNIX) as connection:
+                connection.settimeout(1)
+                connection.connect(player_socket)
+                connection.sendall(b'{"command": ["quit"]}\n')
+        except OSError:
+            pass
 
 def stop_engine():
     quit_legacy_player()
@@ -112,10 +127,7 @@ def play_queue(queue: list[str], title: str | None = None):
         notify("rgb(f38ba8)", f"󰎊  {error}")
         return
     if title is None:
-        first = queue[0]
-        bname = first[first.rfind("/") + 1:]
-        dot = bname.rfind(".")
-        title = bname[:dot] if dot != -1 else bname
+        title = file_stem(queue[0])
     notify("rgb(cba6f7)", f"󰎇  {title}")
 
 def play_random():
@@ -175,34 +187,18 @@ def show_tracklist(file_list: list[str], prompt: str, prefix_artist=True, all_fi
     m_prefix = len(MUSIC_DIR) + 1
 
     for f in sorted(file_list, key=lambda x: x[x.rfind("/") + 1:].lower()):
-        rel = f[m_prefix:]
-        parts = rel.split("/")
+        parts = f[m_prefix:].split("/")
         if not prefix_artist:
             if len(parts) >= 3:
-                alb = parts[-2]
-                name = parts[-1]
-                dot = name.rfind(".")
-                disp = f"{alb} / {name[:dot] if dot != -1 else name}"
+                disp = f"{parts[-2]} / {file_stem(parts[-1])}"
             else:
-                name = parts[-1]
-                dot = name.rfind(".")
-                disp = name[:dot] if dot != -1 else name
+                disp = file_stem(parts[-1])
+        elif len(parts) == 1:
+            disp = file_stem(parts[0])
+        elif len(parts) == 2:
+            disp = f"{parts[0]} - {file_stem(parts[1])}"
         else:
-            if len(parts) == 1:
-                name = parts[0]
-                dot = name.rfind(".")
-                disp = name[:dot] if dot != -1 else name
-            elif len(parts) == 2:
-                artist = parts[0]
-                name = parts[1]
-                dot = name.rfind(".")
-                disp = f"{artist} - {name[:dot] if dot != -1 else name}"
-            else:
-                artist = parts[0]
-                alb = parts[1]
-                name = parts[2]
-                dot = name.rfind(".")
-                disp = f"{artist} - {alb} / {name[:dot] if dot != -1 else name}"
+            disp = f"{parts[0]} - {parts[1]} / {file_stem(parts[2])}"
 
         items.append(disp)
         display_map[disp] = f
@@ -232,8 +228,7 @@ def run_menu():
     tree = {}
     m_prefix = len(MUSIC_DIR) + 1
     for f in all_files:
-        rel = f[m_prefix:]
-        parts = rel.split("/")
+        parts = f[m_prefix:].split("/")
         if len(parts) == 1:
             top = "Various"
             sub = ""
@@ -243,12 +238,7 @@ def run_menu():
         else:
             top = parts[0]
             sub = parts[1]
-
-        if top not in tree:
-            tree[top] = {}
-        if sub not in tree[top]:
-            tree[top][sub] = []
-        tree[top][sub].append(f)
+        tree.setdefault(top, {}).setdefault(sub, []).append(f)
 
     options = []
 
@@ -311,29 +301,16 @@ def run_menu():
         top_all_files.extend(subs)
 
     subfolders = [s for s in top_dict.keys() if s]
-    if not subfolders:
-        sub_options = [
-            f"󰒓  ALL ({len(top_all_files)})",
-            f"󰎸  Tracklist ({len(top_all_files)})"
-        ]
-        sub_chosen = rofi_dmenu("󰀥  Album:", sub_options)
-        if not sub_chosen:
-            return
-        if sub_chosen.startswith("󰒓  ALL"):
-            play_files_shuffled(top_all_files, all_files=all_files)
-        elif sub_chosen.startswith("󰎸  Tracklist"):
-            show_tracklist(top_all_files, "  Track:", prefix_artist=False, all_files=all_files)
-        return
-
     album_options = [
         f"󰒓  ALL ({len(top_all_files)})",
         f"󰎸  Tracklist ({len(top_all_files)})"
     ]
-    for sub in sorted(subfolders, key=lambda s: (-len(top_dict[s]), s.lower())):
-        album_options.append(f"󰀥  {sub} ({len(top_dict[sub])})")
+    if subfolders:
+        for sub in sorted(subfolders, key=lambda s: (-len(top_dict[s]), s.lower())):
+            album_options.append(f"󰀥  {sub} ({len(top_dict[sub])})")
 
-    if "" in top_dict and top_dict[""]:
-        album_options.append(f"󰀥  (Loose Tracks) ({len(top_dict[''])})")
+        if "" in top_dict and top_dict[""]:
+            album_options.append(f"󰀥  (Loose Tracks) ({len(top_dict[''])})")
 
     album_chosen = rofi_dmenu("󰀥  Album:", album_options)
     if not album_chosen:
@@ -381,30 +358,29 @@ def notify_current_title():
     if title:
         notify("rgb(cba6f7)", f"󰎇  {title}")
 
+def external_track() -> str:
+    res = subprocess.run(["playerctl", "-i", OWN_PLAYERS, "metadata", "--format", "{{artist}}\t{{title}}"],
+                         capture_output=True, text=True)
+    artist, _, title = res.stdout.strip().partition("\t")
+    return f"{artist} — {title}" if artist and title else title or artist
+
 def next_or_random():
-    import time
     if is_external_playing():
         stop_engine()
+        previous = external_track()
         subprocess.run(["playerctl", "-i", OWN_PLAYERS, "next"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(0.15)
-        try:
-            res = subprocess.run(
-                ["playerctl", "-i", OWN_PLAYERS, "metadata", "--format", "{{title}}"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True
-            )
-            title = res.stdout.strip()
-            if title:
-                notify("rgb(cba6f7)", f"󰎇  {title}")
-        except Exception:
-            pass
+        current = previous
+        deadline = time.monotonic() + 1
+        while current == previous and time.monotonic() < deadline:
+            time.sleep(0.05)
+            current = external_track()
+        notify("rgb(cba6f7)", f"󰎇  {current or 'Next track'}")
     elif is_music_active():
         try:
             engine().audio_request("next", start=False)
+            engine().audio_request("resume", start=False)
         except Exception:
             return
-        time.sleep(0.15)
         notify_current_title()
     else:
         play_random()
@@ -419,7 +395,6 @@ RE_DIGITS = None
 def init_video_regex():
     global RE_EPISODE, RE_DIGITS
     if RE_EPISODE is None:
-        import re
         RE_EPISODE = re.compile(r"(?:s(\d+))?e(?:p)?\s*(\d+)", re.IGNORECASE)
         RE_DIGITS = re.compile(r"(\d+)")
 
@@ -499,9 +474,7 @@ def play_video(file_path: str, playlist_context: list[str] = None):
     if not os.path.isfile(file_path):
         return
     set_recent_video(file_path)
-    bname = file_path[file_path.rfind("/") + 1:]
-    dot = bname.rfind(".")
-    title = bname[:dot] if dot != -1 else bname
+    title = file_stem(file_path)
     disp = (title[:40] + "...") if len(title) > 43 else title
     notify("rgb(cba6f7)", f"🎬  {disp}")
 
@@ -528,9 +501,7 @@ def show_video_folder(folder_name: str, file_list: list[str]):
         mapping[play_all_lbl] = "play_all"
 
     for f in file_list:
-        bname = f[f.rfind("/") + 1:]
-        dot = bname.rfind(".")
-        name = bname[:dot] if dot != -1 else bname
+        name = file_stem(f)
         lbl = f"󰕼  {name}"
         options.append(lbl)
         mapping[lbl] = f
@@ -581,9 +552,7 @@ def run_video_menu():
 
     recent = get_recent_video(all_files)
     if recent:
-        bname = recent[recent.rfind("/") + 1:]
-        dot = bname.rfind(".")
-        rtitle = bname[:dot] if dot != -1 else bname
+        rtitle = file_stem(recent)
         recent_lbl = f"󰄉  {rtitle}"
         options.append(recent_lbl)
         mapping[recent_lbl] = ("recent", recent)
@@ -853,6 +822,37 @@ def image_install():
             link.symlink_to(script)
     except OSError:
         pass
+
+
+def image_set_wallpaper(source, mode):
+    state = Path.home() / '.local/state/hyprpaper'
+    config = Path.home() / '.config/hypr/hyprpaper.conf'
+    state.mkdir(parents=True, exist_ok=True)
+    monitors = json.loads(subprocess.run(['hyprctl', '-j', 'monitors'], capture_output=True, text=True, check=True).stdout)
+    width, height = max(((m['width'], m['height']) for m in monitors), key=lambda size: size[0] * size[1])
+    if mode == 'normal':
+        target = state / f'wallpaper-{time.time_ns()}{source.suffix.lower()}'
+        shutil.copy2(source, target)
+    else:
+        target = state / f'wallpaper-{time.time_ns()}.png'
+        size = f'{width}x{height}'
+        subprocess.run(['magick', str(source), '-auto-orient', '-resize', size + '^', '-gravity', 'center', '-extent', size, '-blur', '0x15', '-modulate', '30' if mode == 'dark' else '60', str(target)], check=True, timeout=60, capture_output=True)
+    config.write_text(f'splash = false\nipc = true\nwallpaper {{\n    monitor =\n    path = ~/{target.relative_to(Path.home())}\n    fit_mode = cover\n}}\n')
+    if subprocess.run(['hyprctl', 'hyprpaper', 'listactive'], capture_output=True).returncode:
+        subprocess.Popen(['hyprpaper', '-c', str(config)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        for _ in range(40):
+            if not subprocess.run(['hyprctl', 'hyprpaper', 'listactive'], capture_output=True).returncode:
+                break
+            time.sleep(0.05)
+    for monitor in monitors:
+        subprocess.run(['hyprctl', 'hyprpaper', 'wallpaper', f"{monitor['name']},{target},cover"], check=True, timeout=10, capture_output=True)
+    (state / 'selection.json').write_text(json.dumps({'path': str(source), 'mode': mode}))
+    link = state / 'current.png'
+    link.unlink(missing_ok=True)
+    link.symlink_to(target.name)
+    for old in state.glob('wallpaper-*'):
+        if old != target:
+            old.unlink(missing_ok=True)
 
 
 def image_close_previous():
@@ -1125,6 +1125,7 @@ ApplicationWindow {
     function notify(text) { toast = text; toastTimer.restart() }
     function copyImage() { if (current) post("copy/" + current.id, function(r) { notify(r && r.ok ? "Image copied" : "Could not copy image") }) }
     function copyPath() { if (current) post("copy-path/" + current.id, function(r) { notify(r && r.ok ? "Path copied" : "Could not copy path") }) }
+    function setWallpaper(mode) { if (current) post("wallpaper-" + mode + "/" + current.id, function(r) { notify(r && r.ok ? "Wallpaper set" : "Could not set wallpaper") }) }
     function openFolder() { if (current) post("folder/" + current.id, null) }
     function removeAt(i) {
         let list = files.slice()
@@ -1574,6 +1575,9 @@ ApplicationWindow {
                         ["Tab", "Show info"],
                         ["C", "Copy image"],
                         ["Y", "Copy path"],
+                        ["P", "Set wallpaper"],
+                        ["Shift+P", "Set wallpaper (blur)"],
+                        ["Ctrl+P", "Set wallpaper (dark)"],
                         ["O", "Open folder"],
                         ["Del", "Move to trash"],
                         ["Q  Ctrl+Q", "Close"]
@@ -1607,6 +1611,9 @@ ApplicationWindow {
     Shortcut { sequence: "Tab"; enabled: root.viewKeys; onActivated: root.pinnedOverlay = !root.pinnedOverlay }
     Shortcut { sequence: "C"; enabled: root.viewKeys; onActivated: root.copyImage() }
     Shortcut { sequences: ["Y", "Ctrl+C"]; enabled: root.viewKeys; onActivated: root.copyPath() }
+    Shortcut { sequence: "P"; enabled: root.viewKeys; onActivated: root.setWallpaper("normal") }
+    Shortcut { sequence: "Shift+P"; enabled: root.viewKeys; onActivated: root.setWallpaper("blur") }
+    Shortcut { sequence: "Ctrl+P"; enabled: root.viewKeys; onActivated: root.setWallpaper("dark") }
     Shortcut { sequence: "O"; enabled: root.viewKeys; onActivated: root.openFolder() }
     function trashTarget() {
         if (!gridMode) { trash(index); return }
@@ -1626,6 +1633,7 @@ ApplicationWindow {
 
 
 def image_main(arguments):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     if arguments == ['--install']:
         image_install()
         return
@@ -1738,7 +1746,7 @@ def image_main(arguments):
             self.send_file(source, content_type)
 
         def do_POST(self):
-            match = re.fullmatch(rf'/{re.escape(token)}/(copy|copy-path|folder|seen|trash)/([0-9]+)', self.path)
+            match = re.fullmatch(rf'/{re.escape(token)}/(copy|copy-path|folder|seen|trash|wallpaper-normal|wallpaper-blur|wallpaper-dark)/([0-9]+)', self.path)
             if not match:
                 self.send_error(404)
                 return
@@ -1753,6 +1761,8 @@ def image_main(arguments):
                     subprocess.run(['wl-copy', str(path)], check=True, timeout=10)
                 elif match[1] == 'folder':
                     subprocess.Popen(['xdg-open', str(path.parent)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                elif match[1].startswith('wallpaper-'):
+                    image_set_wallpaper(path, match[1].removeprefix('wallpaper-'))
                 elif match[1] == 'trash':
                     subprocess.run(['gio', 'trash', '--', str(path)], check=True, timeout=20, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 else:
@@ -1778,7 +1788,12 @@ def image_main(arguments):
         with tempfile.TemporaryDirectory(prefix='imgview-') as directory:
             qml = Path(directory) / 'imgview.qml'
             qml.write_text(IMAGE_QML.replace('API_URL', json.dumps(f'http://127.0.0.1:{server.server_port}/{token}/')))
-            viewer = subprocess.Popen(['/usr/bin/qml6', str(qml)])
+            viewer_env = os.environ.copy()
+            nixos_qt = Path('/run/current-system/sw/lib/qt-6')
+            if nixos_qt.is_dir():
+                viewer_env['QML_IMPORT_PATH'] = str(nixos_qt / 'qml')
+                viewer_env['QT_PLUGIN_PATH'] = str(nixos_qt / 'plugins')
+            viewer = subprocess.Popen([shutil.which('qml6') or 'qml', str(qml)], env=viewer_env)
             signal.signal(signal.SIGTERM, lambda *args: viewer.terminate())
             image_claim(viewer.pid)
             viewer.wait()

@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
 
+qs_notify() {
+    "$HOME/.config/hypr/scripts/quickshell.sh" notify "$@" >/dev/null 2>&1
+}
+
+qs_dismiss() {
+    "$HOME/.config/hypr/scripts/quickshell.sh" dismiss -1 >/dev/null 2>&1
+}
+
 case "${1:-}" in
     # recording
     record)
         rec_notify() {
-            "$HOME/.config/hypr/scripts/quickshell.sh" notify "$1" "$2" "$3" "fontsize:15 $4" >/dev/null 2>&1
+            qs_notify "$1" "$2" "$3" "fontsize:15 $4"
         }
         if ! command -v wf-recorder >/dev/null 2>&1; then
             rec_notify 3 4000 "rgb(f38ba8)" "󰅙  wf-recorder is not installed"
@@ -55,7 +63,7 @@ case "${1:-}" in
         mkdir -p "$recording_dir" || exit 1
         rec_notify 0 1000 "rgb(f38ba8)" "󰑋  Recording in 1s"
         sleep 1
-        "$HOME/.config/hypr/scripts/quickshell.sh" dismiss -1 >/dev/null 2>&1
+        qs_dismiss
         recording_file="$recording_dir/$(date +%m-%d-%Y_%H-%M-%S).mp4"
         printf '%s\n%s\n' "$(date +%s)" "$recording_file" > "$recording_state.info"
         (
@@ -110,7 +118,7 @@ case "${1:-}" in
         fi
 
         [ "$new_pct" -le 30 ] && icon="󰃞" || { [ "$new_pct" -le 70 ] && icon="󰃟" || icon="󰃠"; }
-        "$HOME/.config/hypr/scripts/quickshell.sh" notify -1 2000 0 "fontsize:18 $icon ${new_pct}%" >/dev/null 2>&1
+        qs_notify -1 2000 0 "fontsize:18 $icon ${new_pct}%"
         ;;
 
     # volume
@@ -118,11 +126,11 @@ case "${1:-}" in
         if [ "${2:-}" = "mute" ]; then
             wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
             read -r _ vol status < <(wpctl get-volume @DEFAULT_AUDIO_SINK@)
-            "$HOME/.config/hypr/scripts/quickshell.sh" dismiss -1 >/dev/null 2>&1
+            qs_dismiss
             if [ "$status" = "[MUTED]" ]; then
-                "$HOME/.config/hypr/scripts/quickshell.sh" notify -1 1500 "rgb(ff3333)" "fontsize:18 󰖁" >/dev/null 2>&1
+                qs_notify -1 1500 "rgb(ff3333)" "fontsize:18 󰖁"
             else
-                "$HOME/.config/hypr/scripts/quickshell.sh" notify -1 1500 "rgb(33ff33)" "fontsize:18 " >/dev/null 2>&1
+                qs_notify -1 1500 "rgb(33ff33)" "fontsize:18 "
             fi
             exit 0
         fi
@@ -151,11 +159,11 @@ case "${1:-}" in
         [ "$new_pct" -gt 95 ] && new_pct=95
 
         wpctl set-volume --limit 0.95 @DEFAULT_AUDIO_SINK@ "${new_pct}%"
-        "$HOME/.config/hypr/scripts/quickshell.sh" dismiss -1 >/dev/null 2>&1
+        qs_dismiss
         if [ "$status" = "[MUTED]" ]; then
-            "$HOME/.config/hypr/scripts/quickshell.sh" notify -1 1500 "rgb(ff3333)" "fontsize:18 󰖁" >/dev/null 2>&1
+            qs_notify -1 1500 "rgb(ff3333)" "fontsize:18 󰖁"
         else
-            "$HOME/.config/hypr/scripts/quickshell.sh" notify -1 1500 "$color" "fontsize:18 $icon ${new_pct}%" >/dev/null 2>&1
+            qs_notify -1 1500 "$color" "fontsize:18 $icon ${new_pct}%"
         fi
         ;;
 
@@ -178,7 +186,7 @@ case "${1:-}" in
 
         hyprctl hyprsunset temperature "$v"
         [ "$v" -le 2000 ] && icon="󰃛" || icon="󰃜"
-        "$HOME/.config/hypr/scripts/quickshell.sh" notify -1 2000 0 "fontsize:18 $icon ${v}K" >/dev/null 2>&1
+        qs_notify -1 2000 0 "fontsize:18 $icon ${v}K"
         ;;
 
     # toggle
@@ -199,8 +207,8 @@ case "${1:-}" in
         if [ -r /proc/meminfo ]; then
             ram=$(awk '/MemTotal:/ {t=$2} /MemAvailable:/ {a=$2} END {printf "%.2f GB", (t-a)/(1024*1024)}' /proc/meminfo)
         fi
-        "$HOME/.config/hypr/scripts/quickshell.sh" dismiss -1 >/dev/null 2>&1
-        "$HOME/.config/hypr/scripts/quickshell.sh" notify 0 2000 0 "fontsize:18 󰕾 70% 󰃟 60%${s} 󰘚 ${ram}" >/dev/null 2>&1
+        qs_dismiss
+        qs_notify 0 2000 0 "fontsize:18 󰕾 70% 󰃟 60%${s} 󰘚 ${ram}"
         ;;
 
     # video
@@ -243,6 +251,33 @@ subprocess.Popen(["mpv"] + sorted_paths, stdout=subprocess.DEVNULL, stderr=subpr
 
     # spotify
     spotify-listener)
+        (
+            exec 201>/tmp/bluetooth_listener.lock
+            flock -n 201 || exit 0
+
+            paused_players_file=/tmp/bluetooth_paused_players
+            dbus-monitor --system "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='org.bluez.Device1'" 2>/dev/null | while IFS= read -r line; do
+                [[ "$line" == *'string "Connected"'* ]] || continue
+                IFS= read -r value
+                case "$value" in
+                    *false*)
+                        playerctl -a metadata --format '{{playerName}} {{status}}' 2>/dev/null | awk '$2 == "Playing" {print $1}' > "$paused_players_file"
+                        while IFS= read -r player; do
+                            playerctl --player="$player" pause
+                        done < "$paused_players_file"
+                        ;;
+                    *true*)
+                        [[ -s "$paused_players_file" ]] || continue
+                        sleep 2
+                        while IFS= read -r player; do
+                            playerctl --player="$player" play
+                        done < "$paused_players_file"
+                        rm -f "$paused_players_file"
+                        ;;
+                esac
+            done
+        ) &
+
         exec 200>/tmp/spotify_listener.lock
         flock -n 200 || exit 0
 
@@ -255,8 +290,42 @@ subprocess.Popen(["mpv"] + sorted_paths, stdout=subprocess.DEVNULL, stderr=subpr
         done
         ;;
 
+    mpv)
+        shift
+        socket=$(sed -n 's/^input-ipc-server=//p' "$HOME/.config/mpv/mpv.conf")
+        socket=${socket/#\~/$HOME}
+        engine="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/y-music-engine.sock"
+
+        send() {
+            printf '%s\n' "$1" | socat - "UNIX-CONNECT:$2" >/dev/null 2>&1
+        }
+
+        json_escape() {
+            local s=${1//\\/\\\\}
+            s=${s//\"/\\\"}
+            s=${s//$'\t'/\\t}
+            printf '%s' "${s//$'\n'/\\n}"
+        }
+
+        (( $# )) && [[ -S $engine ]] && send '{"command":"stop","args":[]}' "$engine"
+
+        if [[ -S $socket ]] && send '{"command":["get_property","pid"]}' "$socket"; then
+            mode=replace
+            for file in "$@"; do
+                [[ $file == /* || $file == *://* ]] || file="$PWD/$file"
+                send "{\"command\":[\"loadfile\",\"$(json_escape "$file")\",\"$mode\"]}" "$socket"
+                mode=append
+            done
+            (( $# )) && send '{"command":["set_property","pause",false]}' "$socket"
+            hyprctl dispatch 'hl.dsp.focus({ window = "class:mpv" })' >/dev/null 2>&1
+            exit 0
+        fi
+
+        exec mpv --player-operation-mode=pseudo-gui -- "$@"
+        ;;
+
     *)
-        echo "Usage: $0 {brightness [up|down]|volume [up|down|mute]|sunset [up|down]|toggle|video|spotify-listener}"
+        echo "Usage: $0 {brightness [up|down]|volume [up|down|mute]|sunset [up|down]|toggle|video|mpv [files]|spotify-listener}"
         exit 1
         ;;
 esac

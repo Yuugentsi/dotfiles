@@ -8,6 +8,7 @@ local private     = "--private-window"
 local menu        = "rofi -show drun -show-icons"
 
 hl.env("BROWSER", browser)
+hl.exec_cmd("xdg-mime default " .. browser .. ".desktop x-scheme-handler/http x-scheme-handler/https text/html")
 
 -- -------------------- binds --------------------
 hl.config({
@@ -26,7 +27,9 @@ hl.bind(mainMod .. " + F",              hl.dsp.exec_cmd(browser))
 hl.bind("ALT + F",                      hl.dsp.exec_cmd(browser .. " " .. private))
 hl.bind(mainMod .. " + E",              hl.dsp.exec_cmd(menu))
 hl.bind(mainMod .. " + apostrophe",     hl.dsp.exec_cmd(browser .. " https://x.com"), { description = "Open X" })
-hl.bind("Insert", hl.dsp.exec_cmd([[url=$(playerctl metadata xesam:url 2>/dev/null) && [ -n "$url" ] && wl-copy "$url" && { hyprctl dismissnotify; hyprctl notify 5 900 "rgb(a6e3a1)" "fontsize:20   Link copied"; } || { hyprctl dismissnotify; hyprctl notify 3 900 "rgb(f38ba8)" "fontsize:20   No link found"; }]]), { description = "Copy playing media URL" })
+local copy_media_url = [[url=$(playerctl metadata xesam:url 2>/dev/null) && [ -n "$url" ] && wl-copy "$url" && { hyprctl dismissnotify; hyprctl notify 5 900 "rgb(a6e3a1)" "fontsize:20   Link copied"; } || { hyprctl dismissnotify; hyprctl notify 3 900 "rgb(f38ba8)" "fontsize:20   No link found"; }]]
+hl.bind("Insert",    hl.dsp.exec_cmd(copy_media_url), { description = "Copy playing media URL" })
+hl.bind("SHIFT + F1",       hl.dsp.exec_cmd(copy_media_url), { description = "Copy playing media URL" })
 
 -- -------------------- session --------------------
 hl.bind(mainMod .. " + L",         hl.dsp.exec_cmd("hyprlock --config ~/.config/hypr/conf/hyprlock.conf"))

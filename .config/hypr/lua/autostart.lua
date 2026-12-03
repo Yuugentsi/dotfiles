@@ -77,3 +77,20 @@ end)
 hl.on("hyprland.shutdown", function()
     hl.exec_cmd("pkill -x 'kitty|firefox|zen-browser|librewolf|brave-origin|hypridle|hyprpaper|swaync|waybar'; pkill -f 'utils.sh spotify-listener'")
 end)
+
+-- -------------------- social --------------------
+local social = [=[
+url=$(tr -d '\r\n ')
+[[ $url =~ ^https?://(www\.)?(instagram\.com/([^/]+/)?(p|reel|reels|tv)/|(twitter|x)\.com/[^/]+/status/) ]] || exit
+last=$XDG_RUNTIME_DIR/social; [[ $url == "$(<"$last")" ]] 2>/dev/null && exit; echo "$url" > "$last"
+dir=~/w; mkdir -p "$dir"
+if gallery-dl -D "$dir" "$url" >/dev/null 2>&1 || yt-dlp -q -P "$dir" "$url" >/dev/null 2>&1; then
+    hyprctl notify 1 4000 0 "󰇚 downloaded"
+else
+    hyprctl notify 3 4000 0 "󰇚 download failed"
+fi
+]=]
+
+hl.on("hyprland.start", function()
+    hl.exec_cmd("wl-paste --type text --watch bash -c '" .. social:gsub("'", [['\'']]) .. "'")
+end)
